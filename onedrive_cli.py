@@ -201,8 +201,6 @@ class OneDriveCLI:
         result = self.client.graph_post(url, data=body)
         return result["link"]["webUrl"]
 
-    # ============ New methods from 123.txt ============
-    
     def iter_files(self, item, max_depth=None, current_depth=0):
         """Recursively iterate through all files under an item"""
         # File directly yields
@@ -283,8 +281,6 @@ class OneDriveCLI:
         if drive_id and item.get("id"):
             print(f"Persistent Identification: drives/{drive_id}/items/{item['id']}")
         print()  # Blank line for readability
-
-    # ============ Modified commands ============
 
     def cmd_ls(self, args):
         # ls command forces cache refresh
