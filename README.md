@@ -41,6 +41,7 @@ py onedrive_cli.py
 
 First-time run will prompt for login:
 - Enter your Azure App Client ID
+- Select your account type
 - Follow the device code flow to authenticate
 - Configuration is saved to `config.json`
 
@@ -70,6 +71,8 @@ First-time run will prompt for login:
 Name: report.pdf
 Size: 245760 bytes
 Last Modified: 2026-07-31T10:30:00Z
+ID: XXXXX
+Web URL: XXXXX
 
 # Generate download link
 / > url report.pdf
@@ -180,3 +183,10 @@ The tool creates `config.json` with the following structure:
 - Read-only operations (no upload, delete, or rename)
 - Rate limits apply (Graph API quota)
 - Large folder structures may require significant API calls
+
+## Troubleshooting
+
+If you encounter `SSL: UNEXPECTED_EOF_WHILE_READING` error, it's usually a network issue. Try:
+- Disable VPN/proxy
+- Upgrade: `pip install --upgrade urllib3 certifi`
+- Or wait and retry later
