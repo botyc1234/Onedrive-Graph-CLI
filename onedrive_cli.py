@@ -1,6 +1,11 @@
 import json
 import time
 import requests
+import os
+import glob
+
+ACCOUNT_FIELDS = ("name", "client_id", "tenant", "refresh_token", "type")
+
 
 def device_code_login(client_id, tenant="common"):
     """Device code flow login, returns refresh_token"""
@@ -39,15 +44,76 @@ def device_code_login(client_id, tenant="common"):
             raise Exception("Device code has expired, please run login again")
         raise Exception(f"Login failed: {token_data.get('error_description')}")
 
-def load_config():
-    with open("config.json", encoding="utf-8") as f:
-        return json.load(f)
+
+def is_account_dict(obj):
+    return isinstance(obj, dict) and all(k in obj for k in ACCOUNT_FIELDS)
+
+
+def list_accounts():
+    """Scan current directory for all valid account JSON files."""
+    accounts = []
+    for path in sorted(glob.glob("*.json")):
+        if os.path.basename(path).startswith("."):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            continue
+
+        if is_account_dict(data):
+            accounts.append({
+                "file": path,
+                "name": data.get("name", ""),
+                "data": data,
+            })
+
+    return accounts
+
+
+def normalize_account_name(name):
+    if not isinstance(name, str):
+        raise ValueError("Account name must be a string")
+
+    name = name.strip()
+
+    if not name:
+        raise ValueError("Account name cannot be empty.")
+    if name in (".", ".."):
+        raise ValueError("Account name cannot be '.' or '..'.")
+    if any(ch in '\\/:*?"<>|' for ch in name):
+        raise ValueError("Account name contains illegal characters: \\ / : * ? \" < > |")
+    if any(ord(ch) < 32 for ch in name):
+        raise ValueError("Account name cannot contain control characters.")
+    if name != name.strip(" ."):
+        raise ValueError("Account name cannot start or end with space or dot.")
+    if name.lower().endswith(".json"):
+        raise ValueError("Account name cannot end with .json.")
+
+    return name
+
+
+def account_name_exists(name):
+    """Check if the account name already exists."""
+    if any(acc["name"] == name for acc in list_accounts()):
+        return True
+
+    # Also avoid overwriting any existing `<name>.json` file.
+    if os.path.exists(f"{name}.json"):
+        return True
+
+    return False
+
 
 class OneDriveClient:
-    def __init__(self, config):
+    def __init__(self, config, config_file="config.json"):
+        self.config = config
+        self.config_file = config_file
         self.client_id = config["client_id"]
         self.tenant = config["tenant"]
         self.refresh_token = config["refresh_token"]
+        self.name = config.get("name", "")
+        self.account_type = config.get("type", "personal")
         self.access_token = None
         self.refresh_access_token()
 
@@ -63,26 +129,26 @@ class OneDriveClient:
         )
         if resp.status_code != 200:
             raise Exception("Failed to refresh token: " + resp.text)
+
         data = resp.json()
         self.access_token = data["access_token"]
 
         if "refresh_token" in data and data["refresh_token"] != self.refresh_token:
             self.refresh_token = data["refresh_token"]
-            # Read existing config to preserve type
+
+            config = {
+                "name": self.name,
+                "client_id": self.client_id,
+                "tenant": self.tenant,
+                "refresh_token": self.refresh_token,
+                "type": self.account_type,
+            }
+
             try:
-                with open("config.json", "r", encoding="utf-8") as f:
-                    old_config = json.load(f)
-                    account_type = old_config.get("type", "personal")
-            except (FileNotFoundError, json.JSONDecodeError):
-                account_type = "personal"
-            
-            with open("config.json", "w", encoding="utf-8") as f:
-                json.dump({
-                    "client_id": self.client_id,
-                    "tenant": self.tenant,
-                    "refresh_token": self.refresh_token,
-                    "type": account_type,
-                }, f, indent=2)
+                with open(self.config_file, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=2, ensure_ascii=False)
+            except OSError as e:
+                print(f"Warning: could not update {self.config_file}: {e}")
 
     def graph_get(self, path_or_url):
         url = path_or_url
@@ -109,69 +175,210 @@ class OneDriveClient:
             raise Exception(f"Graph API error {resp.status_code}: {resp.text}")
         return resp.json()
 
+
 class OneDriveCLI:
     def __init__(self, cache_ttl=30):
         self.current_path = ""
-        self.config_missing = False
         self.client = None
         self.account_type = "personal"
-        
+        self.config_file = None
         self.cache_ttl = cache_ttl
         self.children_cache = []
         self.cache_time = 0
-        
-        try:
-            config = load_config()
-            self.client = OneDriveClient(config)
-            self.account_type = config.get("type", "personal")
-        except FileNotFoundError:
-            self.config_missing = True
-            print("config.json not found, please run login command to complete authorization.")
+        self._must_exit = False
+
+    def clear_cache(self):
+        self.children_cache = []
+        self.cache_time = 0
 
     def cmd_login(self, args):
         print("Starting OneDrive login...")
+
+        try:
+            name = normalize_account_name(input("Account name: ").strip())
+        except ValueError as e:
+            print(e)
+            return False
+
+        if account_name_exists(name):
+            print(f"Account name '{name}' already exists or '{name}.json' already exists.")
+            return False
+
         client_id = input("Client ID: ").strip()
+        if not client_id:
+            print("Client ID cannot be empty.")
+            return False
+
         tenant = input("Tenant (leave blank for common): ").strip() or "common"
-        
+
         print("\nSelect account type:")
         print("  1. Personal OneDrive (default)")
         print("  2. Business OneDrive / SharePoint")
         type_choice = input("Choice (1/2): ").strip() or "1"
         account_type = "business" if type_choice == "2" else "personal"
 
-        token_data = device_code_login(client_id, tenant)
+        try:
+            token_data = device_code_login(client_id, tenant)
+        except Exception as e:
+            print(f"Login failed: {e}")
+            return False
+
+        if "refresh_token" not in token_data:
+            print("No refresh_token received. Make sure you consent to offline_access.")
+            return False
 
         config = {
+            "name": name,
             "client_id": client_id,
             "tenant": tenant,
             "refresh_token": token_data["refresh_token"],
             "type": account_type,
         }
-        with open("config.json", "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
 
-        self.client = OneDriveClient(config)
+        config_file = f"{name}.json"
+
+        try:
+            with open(config_file, "w", encoding="utf-8") as f:
+                json.dump(config, f, indent=2, ensure_ascii=False)
+        except OSError as e:
+            print(f"Failed to save account file: {e}")
+            return False
+
+        self.client = OneDriveClient(config, config_file=config_file)
         self.account_type = account_type
-        self.config_missing = False
-        print(f"Login successful, config.json saved. Account type: {account_type}")
+        self.config_file = config_file
         self.current_path = ""
         self.clear_cache()
+        self._must_exit = False
 
-    def clear_cache(self):
-        self.children_cache = []
-        self.cache_time = 0
+        print(f"Login successful, saved to {config_file}. Account type: {account_type}")
+        return True
+
+    def delete_current_account(self):
+        if not self.config_file:
+            print("No account config file to delete.")
+            return
+
+        path = self.config_file
+
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+                print(f"Deleted account file: {path}")
+            except OSError as e:
+                print(f"Failed to delete {path}: {e}")
+        else:
+            print(f"Account file {path} not found.")
+
+        self.config_file = None
+
+    def cmd_logout(self, args):
+        delete = "--delete" in args or "\u2014delete" in args
+
+        if delete:
+            self.delete_current_account()
+
+        self.client = None
+        self.current_path = ""
+        self.clear_cache()
+        self.account_type = "personal"
+        self._must_exit = False
+
+        print("Logged out.")
+
+    def cmd_exit(self, args):
+        delete = "--delete" in args or "\u2014delete" in args
+
+        if delete:
+            self.delete_current_account()
+
+        self._must_exit = True
+        print("Goodbye")
+
+    def load_account(self, account):
+        config = account["data"]
+        self.config_file = account["file"]
+        self.client = OneDriveClient(config, config_file=self.config_file)
+        self.account_type = config.get("type", "personal")
+        self.current_path = ""
+        self.clear_cache()
+        self._must_exit = False
+
+        print(f"Logged in as {config.get('name')} ({self.account_type})")
+
+    def select_account(self, accounts, selection):
+        selection = selection.strip()
+
+        if selection.isdigit():
+            idx = int(selection) - 1
+            if 0 <= idx < len(accounts):
+                return accounts[idx]
+            print("Invalid account number.")
+            return None
+
+        for acc in accounts:
+            if acc["name"] == selection:
+                return acc
+
+        print(f"Account '{selection}' not found.")
+        return None
+
+    def account_menu(self):
+        while True:
+            print("\n===== OneDrive CLI Account Manager =====")
+            print("1. Create new account")
+            print("2. Select existing account")
+            print("3. Exit")
+
+            choice = input("Choose an option: ").strip()
+
+            if choice == "1":
+                try:
+                    if self.cmd_login([]):
+                        return True
+                except Exception as e:
+                    print("Error:", e)
+
+            elif choice == "2":
+                accounts = list_accounts()
+
+                if not accounts:
+                    print("No existing accounts found. Please create one first.")
+                    continue
+
+                print("\nExisting accounts:")
+                for i, acc in enumerate(accounts, 1):
+                    print(f"  {i}. {acc['name']} ({acc['file']})")
+
+                selection = input("Enter account name or number: ").strip()
+                if not selection:
+                    continue
+
+                account = self.select_account(accounts, selection)
+                if account:
+                    try:
+                        self.load_account(account)
+                        return True
+                    except Exception as e:
+                        print(f"Failed to load account: {e}")
+
+            elif choice == "3":
+                return False
+
+            else:
+                print("Invalid option. Please choose 1, 2, or 3.")
 
     def get_children(self, force_refresh=False):
         now = time.time()
-        
+
         if not force_refresh and self.children_cache and (now - self.cache_time) < self.cache_ttl:
             return self.children_cache
-        
+
         if not self.current_path:
             url = "https://graph.microsoft.com/v1.0/me/drive/root/children"
         else:
             url = f"https://graph.microsoft.com/v1.0/me/drive/root:/{self.current_path}:/children"
-        
+
         data = self.client.graph_get(url)
         self.children_cache = data.get("value", [])
         self.cache_time = now
@@ -179,7 +386,7 @@ class OneDriveCLI:
 
     def get_item(self, name_or_index):
         children = self.get_children()
-        
+
         if name_or_index.isdigit():
             idx = int(name_or_index) - 1
             if idx < 0 or idx >= len(children):
@@ -207,7 +414,7 @@ class OneDriveCLI:
                 "createLink is not supported for Personal OneDrive accounts. "
                 "Please use the 'url' command to get the download URL directly."
             )
-        
+
         url = f"https://graph.microsoft.com/v1.0/me/drive/items/{item['id']}/createLink"
         body = {"type": "view", "scope": "anonymous"}
         result = self.client.graph_post(url, data=body)
@@ -278,11 +485,11 @@ class OneDriveCLI:
             print(f"Web URL: {web_url}")
         if download_url:
             print(f"Download URL: {download_url}")
-        
+
         drive_id = item.get("parentReference", {}).get("driveId")
         if drive_id and item.get("id"):
             print(f"Persistent ID: drives/{drive_id}/items/{item['id']}")
-        
+
         print()
 
     def cmd_ls(self, args):
@@ -388,7 +595,8 @@ class OneDriveCLI:
             for f in files:
                 download_url = f.get("@microsoft.graph.downloadUrl")
                 share_url = None
-                
+
+                # Business: generate share link automatically
                 if self.account_type == "business":
                     try:
                         share_link = self.create_share_link(f)
@@ -398,7 +606,7 @@ class OneDriveCLI:
                             share_url = share_link + "?download=1"
                     except Exception as e:
                         print(f"Warning: {f.get('name')} - {e}")
-                
+
                 result.append({
                     "name": self.resolve_item_full_path(f),
                     "download_url": download_url,
@@ -415,7 +623,8 @@ class OneDriveCLI:
         for f in files:
             download_url = f.get("@microsoft.graph.downloadUrl")
             share_url = None
-            
+
+            # Business: generate share link automatically
             if self.account_type == "business":
                 try:
                     share_link = self.create_share_link(f)
@@ -472,17 +681,7 @@ class OneDriveCLI:
         self.get_children(force_refresh=True)
         print("Cache refreshed")
 
-    def cmd_exit(self, args):
-        print("Goodbye")
-        exit(0)
-
-    def run(self):
-        if self.config_missing:
-            self.cmd_login([])
-            config = load_config()
-            self.client = OneDriveClient(config)
-            self.config_missing = False
-        
+    def command_loop(self):
         commands = {
             "ls": self.cmd_ls,
             "cd": self.cmd_cd,
@@ -494,15 +693,20 @@ class OneDriveCLI:
             "tree": self.cmd_tree,
             "refresh": self.cmd_refresh,
             "login": self.cmd_login,
+            "logout": self.cmd_logout,
             "exit": self.cmd_exit,
         }
-        
+
         print(f"Account type: {self.account_type}")
         print(f"Cache TTL: {self.cache_ttl}s (use 'refresh' to manually refresh)")
-        print("Commands: ls, cd <name/index>, back, pwd, info, url, find, tree, refresh, login, exit")
-        print("  url/info --all          - Process all files in current directory")
-        print("  url/info --scope 2 4    - Process files from index 2 to 4")
-        print("  url/info --depth 3      - Limit recursion depth")
+        print("Commands: ls, cd <name/index>, back, pwd, info, url, find, tree, refresh, login, logout, exit")
+        print("  url/info --all  - Process all files in current directory")
+        print("  url/info --scope 2 4 - Process files from index 2 to 4")
+        print("  url/info --depth 3   - Limit recursion depth")
+        print("  logout                - Logout and return to account selection")
+        print("  logout --delete       - Delete current account config, then logout")
+        print("  exit                  - Exit CLI")
+        print("  exit --delete         - Delete current account config, then exit")
         print("\nAccount type behavior:")
         print("  Personal: shows download URL only")
         print("  Business: shows download URL + share link (auto-generated)")
@@ -523,6 +727,24 @@ class OneDriveCLI:
                 print()
             except Exception as e:
                 print("Error:", e)
+
+            if self._must_exit or self.client is None:
+                break
+
+    def run(self):
+        while True:
+            logged_in = self.account_menu()
+
+            if not logged_in:
+                break
+
+            self.command_loop()
+
+            if self._must_exit:
+                break
+
+        print("Goodbye")
+
 
 if __name__ == "__main__":
     OneDriveCLI(cache_ttl=60).run()
