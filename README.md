@@ -4,6 +4,7 @@ A lightweight CLI tool for browsing OneDrive via Microsoft Graph API.
 
 ## Features
 
+- Supports multiple OneDrive accounts
 - Device Code Flow login
 - Browse OneDrive files
 - Cache directory structure
@@ -40,10 +41,11 @@ py onedrive_cli.py
 ```
 
 First-time run will prompt for login:
+- Enter the config name you want
 - Enter your Azure App Client ID
 - Select your account type
 - Follow the device code flow to authenticate
-- Configuration is saved to `config.json`
+- Configuration is saved to `'name'.json`
 
 ### 2. Basic Navigation
 
@@ -112,6 +114,7 @@ project_budget.xlsx
 | `tree` | Show folder tree structure |
 | `refresh` | Manually refresh cache |
 | `login` | Re-authenticate with OneDrive |
+| `logout` | Log out of the current account to choose/create another one |
 | `exit` | Exit the CLI |
 
 ### Batch Arguments
@@ -121,6 +124,7 @@ project_budget.xlsx
 | `--all` | Process all items in current directory | `url --all` |
 | `--scope <start> <end>` | Process items by index range (inclusive) | `info --scope 2 5` |
 | `--depth <N>` | Limit recursion depth when traversing folders | `url --all --depth 3` |
+| `--delete` | When you logout\exit cli, delete current account config file |
 
 **Note:** When `--all`, `--scope`, or `--depth` is used, results are automatically exported to `output.json` instead of printing to console.
 
@@ -155,10 +159,11 @@ project_budget.xlsx
 
 ## Configuration
 
-The tool creates `config.json` with the following structure:
+The tool creates `'name'.json` with the following structure:
 
 ```json
 {
+  "name": "name",
   "client_id": "your-client-id",
   "tenant": "common",
   "refresh_token": "encrypted-refresh-token"
