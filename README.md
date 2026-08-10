@@ -124,7 +124,8 @@ project_budget.xlsx
 | `--all` | Process all items in current directory | `url --all` |
 | `--scope <start> <end>` | Process items by index range (inclusive) | `info --scope 2 5` |
 | `--depth <N>` | Limit recursion depth when traversing folders | `url --all --depth 3` |
-| `--delete` | When you logout\exit cli, delete current account config file |
+| `--format <format1>,<format2>` | Only output files in a certain format | `info --all --format .txt,.pdf,.doc` |
+| `--delete` | When you logout\exit cli, delete current account config file | `exit --delete` |
 
 **Note:** When `--all`, `--scope`, or `--depth` is used, results are automatically exported to `output.json` instead of printing to console.
 
