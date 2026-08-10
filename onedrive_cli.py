@@ -435,9 +435,44 @@ class OneDriveCLI:
         for child in children:
             yield from self.iter_files(child, max_depth, current_depth + 1)
 
+    # ===== 新增：--format 解析与匹配 =====
+    @staticmethod
+    def parse_format_arg(value):
+        """解析 --format 参数，例如 '.txt,.md' 或 'txt,md'"""
+        formats = []
+        for ext in value.split(","):
+            ext = ext.strip()
+            if ext:
+                if not ext.startswith("."):
+                    ext = "." + ext
+                formats.append(ext.lower())
+        return formats
+
+    @staticmethod
+    def match_format(name, formats):
+        """如果 formats 为空，则不过滤；否则按扩展名匹配（忽略大小写）"""
+        if not formats:
+            return True
+        return os.path.splitext(name)[1].lower() in formats
+
+    def _filter_files(self, targets, max_depth, format_filters):
+        files = []
+        for t in targets:
+            files.extend(list(self.iter_files(t, max_depth)))
+
+        if format_filters:
+            files = [
+                f for f in files
+                if self.match_format(f.get("name", ""), format_filters)
+            ]
+
+        return files
+
+    # ===== 修改：collect_targets 支持 --format =====
     def collect_targets(self, args):
         use_json = False
         max_depth = None
+        format_filters = []
         targets = []
         args_copy = args[:]
 
@@ -447,9 +482,29 @@ class OneDriveCLI:
                 max_depth = int(args_copy[idx + 1])
             except (IndexError, ValueError):
                 print("--depth requires an integer")
-                return None, None, None
+                return None, None, None, None
             use_json = True
             args_copy = args_copy[:idx] + args_copy[idx+2:]
+
+        if "--format" in args_copy:
+            idx = args_copy.index("--format")
+            try:
+                format_value = args_copy[idx + 1]
+            except IndexError:
+                print("--format requires a comma-separated list, e.g. .txt,.md")
+                return None, None, None, None
+            format_filters = self.parse_format_arg(format_value)
+            if not format_filters:
+                print("--format requires a comma-separated list, e.g. .txt,.md")
+                return None, None, None, None
+            args_copy = args_copy[:idx] + args_copy[idx+2:]
+
+        # --format 不能单独使用，必须配合 --all / --scope / 文件名
+        if format_filters and "--all" not in args_copy and "--scope" not in args_copy and not any(
+            a and not a.startswith("--") for a in args_copy
+        ):
+            print("--format must be used with --all, --scope, or a file name")
+            return None, None, None, None
 
         if "--all" in args_copy:
             targets = self.get_children()
@@ -462,7 +517,7 @@ class OneDriveCLI:
                 end = int(args_copy[idx + 2])
             except (IndexError, ValueError):
                 print("--scope requires two integers: start end")
-                return None, None, None
+                return None, None, None, None
             children = self.get_children()
             targets = children[start:end]
             use_json = True
@@ -471,7 +526,7 @@ class OneDriveCLI:
             item = self.get_item(args_copy[0])
             targets = [item]
 
-        return targets, use_json, max_depth
+        return targets, use_json, max_depth, format_filters
 
     def print_item_info(self, item):
         print(f"Name: {item.get('name')}")
@@ -527,16 +582,14 @@ class OneDriveCLI:
 
     def cmd_info(self, args):
         if not args:
-            print("Usage: info <file name/index> | --all | --scope 2 4 [--depth N]")
+            print("Usage: info <file name/index> | --all | --scope 2 4 [--depth N] [--format .txt,.md]")
             return
 
-        targets, use_json, max_depth = self.collect_targets(args)
+        targets, use_json, max_depth, format_filters = self.collect_targets(args)
         if targets is None:
             return
 
-        files = []
-        for t in targets:
-            files.extend(list(self.iter_files(t, max_depth)))
+        files = self._filter_files(targets, max_depth, format_filters)
 
         if not files:
             print("No files found")
@@ -575,16 +628,14 @@ class OneDriveCLI:
         Business OneDrive: shows both download URL and share link.
         """
         if not args:
-            print("Usage: url <file name/index> | --all | --scope 2 4 [--depth N]")
+            print("Usage: url <file name/index> | --all | --scope 2 4 [--depth N] [--format .txt,.md]")
             return
 
-        targets, use_json, max_depth = self.collect_targets(args)
+        targets, use_json, max_depth, format_filters = self.collect_targets(args)
         if targets is None:
             return
 
-        files = []
-        for t in targets:
-            files.extend(list(self.iter_files(t, max_depth)))
+        files = self._filter_files(targets, max_depth, format_filters)
 
         if not files:
             print("No files found")
@@ -703,6 +754,7 @@ class OneDriveCLI:
         print("  url/info --all  - Process all files in current directory")
         print("  url/info --scope 2 4 - Process files from index 2 to 4")
         print("  url/info --depth 3   - Limit recursion depth")
+        print("  url/info --format .txt,.md - Filter by file extensions")
         print("  logout                - Logout and return to account selection")
         print("  logout --delete       - Delete current account config, then logout")
         print("  exit                  - Exit CLI")
