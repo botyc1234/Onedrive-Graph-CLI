@@ -29,7 +29,7 @@ git clone https://github.com/botyc1234/Onedrive-Graph-CLI.git
 cd Onedrive-Graph-CLI
 
 # Install dependencies
-pip install requests pyperclip
+pip install requests pyperclip hashlib
 ```
 
 ## Quick Start
@@ -115,6 +115,7 @@ project_budget.xlsx
 | `refresh` | Manually refresh cache |
 | `login` | Re-authenticate with OneDrive |
 | `logout` | Log out of the current account to choose/create another one |
+| `local_folder` | Link a local folder with OneDrive |
 | `exit` | Exit the CLI |
 
 ### Batch Arguments
@@ -125,6 +126,7 @@ project_budget.xlsx
 | `--scope <start> <end>` | Process items by index range (inclusive) | `info --scope 2 5` |
 | `--depth <N>` | Limit recursion depth when traversing folders | `url --all --depth 3` |
 | `--format <format1>,<format2>` | Only output files in a certain format | `info --all --format .txt,.pdf,.doc` |
+| `--sha256` | Show the sha256 hash | `info --sha256` |
 | `--delete` | When you logout\exit cli, delete current account config file | `exit --delete` |
 
 **Note:** When `--all`, `--scope`, or `--depth` is used, results are automatically exported to `output.json` instead of printing to console.
@@ -142,7 +144,8 @@ project_budget.xlsx
     "id": "123abc...",
     "webUrl": "https://...",
     "downloadUrl": "https://...",
-    "permanent": "drives/xyz/items/123abc..."
+    "permanent": "drives/xyz/items/123abc...",
+    "sha256": "52f7xxxxxxxx295f"
   }
 ]
 ```
